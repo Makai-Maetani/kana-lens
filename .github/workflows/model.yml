@@ -1,0 +1,26 @@
+name: Publish translation model
+# Run once from the Actions tab (and again only if you change the model).
+# Converts Helsinki-NLP/opus-mt-ja-en to CTranslate2 int8 and attaches it to a
+# release called "models-v1", which the app downloads on first launch.
+on: workflow_dispatch
+permissions:
+  contents: write
+jobs:
+  model:
+    runs-on: ubuntu-22.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with: { python-version: "3.11" }
+      - run: |
+          pip install torch --index-url https://download.pytorch.org/whl/cpu
+          pip install transformers sentencepiece ctranslate2
+      - run: python tools/convert_model.py --out model-out
+      - name: Upload to release models-v1
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release view models-v1 >/dev/null 2>&1 || \
+            gh release create models-v1 --title "Translation model v1" \
+              --notes "OPUS-MT ja-en, CTranslate2 int8. Downloaded automatically by the app."
+          gh release upload models-v1 model-out/opus-mt-ja-en-int8.zip model-out/opus-mt-ja-en-int8.zip.sha256 --clobber

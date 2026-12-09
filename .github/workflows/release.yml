@@ -1,0 +1,45 @@
+name: Build & release
+# Push a tag like v0.1.0 to build the Windows + Linux downloads.
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+permissions:
+  contents: write
+jobs:
+  build:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-22.04      # old glibc => runs on most distros
+            name: linux-x86_64
+          - os: windows-latest
+            name: windows-x64
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with: { python-version: "3.11" }
+      - name: Install
+        run: pip install -r requirements.txt pyinstaller
+      - name: Stamp repo into build
+        shell: bash
+        run: echo 'GITHUB_REPO = "${{ github.repository }}"' > src/kanalens/_build_info.py
+      - name: Build
+        run: pyinstaller packaging/kanalens.spec --noconfirm
+      - name: Package (Linux)
+        if: runner.os == 'Linux'
+        run: tar -czf KanaLens-${{ matrix.name }}.tar.gz -C dist KanaLens
+      - name: Package (Windows)
+        if: runner.os == 'Windows'
+        run: Compress-Archive -Path dist/KanaLens -DestinationPath KanaLens-${{ matrix.name }}.zip
+      - uses: actions/upload-artifact@v4
+        with:
+          name: KanaLens-${{ matrix.name }}
+          path: KanaLens-${{ matrix.name }}.*
+      - name: Attach to release
+        if: startsWith(github.ref, 'refs/tags/')
+        uses: softprops/action-gh-release@v2
+        with:
+          files: KanaLens-${{ matrix.name }}.*
