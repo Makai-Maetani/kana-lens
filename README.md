@@ -167,7 +167,7 @@ tools/convert_model.py   build the int8 model (build-time only)
 - Corrections match the exact text; they don't rewrite a word inside a longer sentence.
 - Neural MT on short fragments can be wrong; the glossary covers common labels and you can extend it.
 - Primary monitor only.
-- Planned: vertical text, per-game glossaries, optional overlay mode, smaller OCR-only build.
+- Planned: vertical text, per-game glossaries, optional overlay mode, smaller OCR-only build. Multi Monitor UI overhaul
 
 ## Credits
 
