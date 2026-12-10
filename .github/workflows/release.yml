@@ -60,6 +60,22 @@ jobs:
         run: pip install -r requirements.txt pyinstaller
       - name: Build
         run: pyinstaller packaging/kanalens.spec --noconfirm
+      - name: Ship the Visual C++ runtime inside the app (Windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          # Users' PCs may not have the VC++ redistributable; app-local copies are permitted.
+          $dst = "dist/KanaLens/_internal"
+          foreach ($n in "msvcp140","msvcp140_1","msvcp140_2","vcruntime140","vcruntime140_1","vcomp140","concrt140") {
+            $src = Join-Path $env:SystemRoot "System32/$n.dll"
+            if (Test-Path $src) { Copy-Item $src $dst -Force; Write-Host "bundled $n.dll" }
+            elseif ($n -in "msvcp140","vcruntime140","vcruntime140_1") { throw "$n.dll not found on the build machine" }
+          }
+      - name: Check the Windows bundle only needs DLLs it ships
+        if: runner.os == 'Windows'
+        run: |
+          pip install pefile
+          python scripts/check_windows_deps.py dist/KanaLens
       - name: Make the small in-app update package
         run: python scripts/make_update_zip.py dist/KanaLens ${{ matrix.name }}
       - name: Bundle translation model

@@ -79,6 +79,21 @@ def run(translate_sample: bool = True) -> int:
 
     step("capture overlay opens and closes", overlay)
 
+    def child_env():
+        import subprocess
+
+        from .ostools import clean_env
+
+        if sys.platform == "win32":
+            return "not applicable on Windows"
+        out = subprocess.run(["sh", "-c", "echo $LD_LIBRARY_PATH"], env=clean_env(),
+                             capture_output=True, text=True).stdout
+        if "_internal" in out or "_MEI" in out:
+            raise RuntimeError(f"app library path leaks into child programs: {out.strip()}")
+        return "child programs get a clean environment"
+
+    step("helper programs start cleanly", child_env)
+
     if translate_sample:
         def translate():
             from .glossary import Glossary

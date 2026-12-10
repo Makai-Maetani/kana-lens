@@ -8,12 +8,11 @@ import subprocess
 import sys
 import threading
 import tkinter as tk
-import webbrowser
 from tkinter import messagebox, ttk
 
 from PIL import Image
 
-from . import __version__, hotkeys, updater
+from . import __version__, hotkeys, ostools, updater
 from .capture import CaptureError, grab_screen, virtual_screen
 from .config import Settings, data_dir
 from .ipc import CommandServer
@@ -48,7 +47,11 @@ def _prepare_worker(pipeline, events) -> None:
             note = f"  (full details: {log})"
         except OSError:
             pass
-        events.put(("error", f"Setup failed: {exc}{note}"))
+        hint = ""
+        if sys.platform == "win32" and "DLL" in str(exc):
+            hint = ("  Install the Microsoft Visual C++ Redistributable (x64): "
+                    "https://aka.ms/vs/17/release/vc_redist.x64.exe")
+        events.put(("error", f"Setup failed: {exc}{note}{hint}"))
 
 
 def _image_worker(pipeline, events, crop, box, meta, dialogue: bool) -> None:
@@ -298,14 +301,16 @@ class SettingsDialog(tk.Toplevel):
     # ---- actions ----
     def _open_folder(self) -> None:
         folder = data_dir()
-        folder.mkdir(parents=True, exist_ok=True)
-        try:
-            if sys.platform == "win32":
-                os.startfile(folder)  # type: ignore[attr-defined]
-            else:
-                subprocess.Popen(["xdg-open", str(folder)])
-        except OSError:
-            self.app.set_status(f"Data folder: {folder}")
+        ok, detail = ostools.open_folder(folder)
+        if ok:
+            self.app.set_status(f"Opened {folder}")
+            return
+        self.clipboard_clear()
+        self.clipboard_append(str(folder))
+        messagebox.showinfo(
+            "Data folder",
+            f"Couldn't open it automatically ({detail}).\n\nThe folder is:\n{folder}\n\n"
+            "The path was copied to your clipboard.", parent=self)
 
     def save(self) -> None:
         hk = hotkeys.parse_display(self.hotkey.get())
@@ -362,7 +367,9 @@ class SettingsDialog(tk.Toplevel):
 
     def open_page(self) -> None:
         if self._release and self._release.page.startswith("https://github.com/"):
-            webbrowser.open(self._release.page)
+            ok, detail = ostools.open_target(self._release.page)
+            if not ok:
+                self.update_msg.configure(text=f"Open this in your browser: {self._release.page}")
 
     def install(self) -> None:
         if self._release is None:
@@ -414,6 +421,7 @@ class App:
         self.root.minsize(540, 440)
         self.root.attributes("-topmost", settings.always_on_top)
         self.root.protocol("WM_DELETE_WINDOW", self.quit)
+        self.root.report_callback_exception = self._on_callback_error
         self._apply_saved_geometry()
         try:
             ttk.Style().theme_use("clam")
@@ -718,6 +726,23 @@ class App:
         threading.Thread(target=_image_worker,
                          args=(self.pipeline, self.events, shot.image.crop(box), box, meta,
                                self.var_dialogue.get()), daemon=True).start()
+
+    def _on_callback_error(self, exc_type, exc, tb) -> None:
+        import traceback
+
+        text = "".join(traceback.format_exception(exc_type, exc, tb))
+        where = ""
+        try:
+            log = data_dir() / "error.log"
+            log.parent.mkdir(parents=True, exist_ok=True)
+            log.write_text(text, encoding="utf-8")
+            where = f"  (details: {log})"
+        except OSError:
+            pass
+        try:
+            self.set_status(f"Something went wrong: {exc}{where}")
+        except tk.TclError:
+            pass
 
     def _log_error(self) -> None:
         """Save the current traceback where Settings > Open data folder finds it."""
