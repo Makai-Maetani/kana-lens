@@ -585,7 +585,17 @@ class App:
             self.pipeline.prepare(lambda frac, msg: self.events.put(("status", msg)))
             self.events.put(("ready",))
         except Exception as exc:
-            self.events.put(("error", f"Setup failed: {exc}"))
+            import traceback
+
+            note = ""
+            try:
+                log = data_dir() / "error.log"
+                log.parent.mkdir(parents=True, exist_ok=True)
+                log.write_text(traceback.format_exc(), encoding="utf-8")
+                note = f"  (full details: {log})"
+            except OSError:
+                pass
+            self.events.put(("error", f"Setup failed: {exc}{note}"))
 
     def _on_status(self, msg: str) -> None:
         self.set_status(msg)

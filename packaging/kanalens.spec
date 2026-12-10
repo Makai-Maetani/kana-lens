@@ -14,8 +14,7 @@ hiddenimports += ["pynput.keyboard._xorg", "pynput.keyboard._win32",
 
 # Everything below is pulled in transitively by something but never used here.
 excludes = ["matplotlib", "scipy", "pandas", "torch", "tensorflow", "IPython",
-            "notebook", "pytest", "setuptools", "pip", "unittest", "pydoc",
-            "sympy", "numba", "onnx"]
+            "notebook", "pytest", "sympy", "numba", "onnx"]
 
 a = Analysis([str(ROOT / "packaging" / "run.py")],
              pathex=[str(ROOT / "src")],
@@ -23,5 +22,5 @@ a = Analysis([str(ROOT / "packaging" / "run.py")],
              excludes=excludes, noarchive=False)
 pyz = PYZ(a.pure)
 exe = EXE(pyz, a.scripts, [], exclude_binaries=True, name="KanaLens",
-          console=False, strip=(sys.platform != "win32"), upx=False)
-coll = COLLECT(exe, a.binaries, a.datas, name="KanaLens", strip=(sys.platform != "win32"))
+          console=False, strip=False, upx=False)
+coll = COLLECT(exe, a.binaries, a.datas, name="KanaLens", strip=False, upx=False)

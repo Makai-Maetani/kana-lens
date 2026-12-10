@@ -36,6 +36,8 @@ def _parser() -> argparse.ArgumentParser:
     p.add_argument("--no-hotkey", action="store_true", help="do not register the global hotkey")
     p.add_argument("--download-models", action="store_true",
                    help="download the translation model and exit")
+    p.add_argument("--selftest", action="store_true",
+                   help="check that the app's libraries and models work, then exit")
     p.add_argument("--translate", metavar="TEXT",
                    help="translate TEXT on the command line and exit (no GUI)")
     return p
@@ -44,6 +46,11 @@ def _parser() -> argparse.ArgumentParser:
 def main(argv: list[str] | None = None) -> int:
     args = _parser().parse_args(argv)
     settings = Settings.load()
+
+    if args.selftest:
+        from .selftest import run
+
+        return run()
 
     if args.download_models or args.translate:
         from .pipeline import Pipeline

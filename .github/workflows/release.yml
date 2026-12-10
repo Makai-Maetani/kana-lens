@@ -1,5 +1,6 @@
 name: Build & release
-# Push a tag like v1.0.0 to build the Windows + Linux downloads.
+# Push a tag like v1.0.1 to build, VERIFY and publish the Windows + Linux downloads.
+# Nothing is published unless the verify jobs pass.
 on:
   push:
     tags: ["v*"]
@@ -79,8 +80,56 @@ jobs:
         with:
           name: KanaLens-${{ matrix.name }}
           path: KanaLens-${{ matrix.name }}*
-      - name: Attach to release
-        if: startsWith(github.ref, 'refs/tags/')
-        uses: softprops/action-gh-release@v2
+
+  verify:
+    # Unpack the finished download on a clean machine and run the app's self-test
+    # (imports every native library, runs OCR and translates a sentence).
+    needs: build
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-24.04      # newer than the build machine, like a user's desktop
+            name: linux-x86_64
+          - os: windows-latest
+            name: windows-x64
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/download-artifact@v4
         with:
-          files: KanaLens-${{ matrix.name }}*
+          name: KanaLens-${{ matrix.name }}
+          path: dl
+      - name: Self-test (Linux)
+        if: runner.os == 'Linux'
+        run: |
+          mkdir out && tar -xzf dl/KanaLens-${{ matrix.name }}.tar.gz -C out
+          cd out/KanaLens && ./KanaLens --selftest
+      - name: Self-test (Windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          Expand-Archive dl/KanaLens-${{ matrix.name }}.zip -DestinationPath out
+          $dir = (Resolve-Path out/KanaLens).Path
+          $p = Start-Process -FilePath "$dir/KanaLens.exe" -ArgumentList "--selftest" -WorkingDirectory $dir -Wait -PassThru
+          Get-Content "$dir/selftest.log"
+          if ($p.ExitCode -ne 0) { throw "Self-test failed" }
+
+  publish:
+    needs: verify
+    if: startsWith(github.ref, 'refs/tags/')
+    runs-on: ubuntu-22.04
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: KanaLens-*
+          merge-multiple: true
+          path: files
+      - uses: softprops/action-gh-release@v2
+        with:
+          files: files/*
+          body: |
+            ## Download
+            - **Windows:** `KanaLens-windows-x64.zip` — unzip and run `KanaLens.exe`
+            - **Linux:** `KanaLens-linux-x86_64.tar.gz` — extract and run `./KanaLens/KanaLens`
+
+            Everything is included (works offline). The `*-update.zip` and `.sha256` files are used by the in-app updater — you don't need them.
