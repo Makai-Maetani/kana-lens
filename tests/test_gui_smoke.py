@@ -303,3 +303,33 @@ def test_update_source_is_fixed_repo(app):
     assert updater.default_repo() == "Makai-Maetani/kana-lens"
     app.open_settings()
     assert not hasattr(app.settings_dialog, "repo")   # nothing to edit: it always uses that repo
+
+
+def test_background_threads_do_not_keep_the_window_alive(monkeypatch, tmp_path):
+    """Tk objects must be freed on the main thread. If a worker thread holds the last
+    reference to the App, Python frees its Tk objects from that thread and Tcl aborts
+    ("Fatal Python error: Aborted"), which crashed CI."""
+    import gc
+    import threading
+    import weakref
+    from kanalens import app as app_mod
+
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path))
+    monkeypatch.setenv("XDG_DATA_HOME", str(tmp_path))
+    release = threading.Event()
+
+    class SlowPipeline(FakePipeline):
+        def prepare(self, progress=None):
+            release.wait(5)              # the setup thread is still running...
+
+    a = app_mod.App(Settings(), pipeline=SlowPipeline(tmp_path), use_hotkey=False,
+                    library=Library(tmp_path / "lib.json"))
+    pump(a, 0.2)
+    a.root.destroy()
+    ref = weakref.ref(a)
+    del a
+    gc.collect()
+    try:
+        assert ref() is None, "a running worker thread is keeping the App alive"
+    finally:
+        release.set()

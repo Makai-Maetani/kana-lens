@@ -26,6 +26,61 @@ HOTKEY_PRESETS = ["Ctrl+Alt+J", "Ctrl+Alt+K", "Ctrl+Shift+J", "F8", "F9", "F10"]
 GEOMETRY_RE = re.compile(r"^(\d+)x(\d+)([+-]\d+)([+-]\d+)$")
 
 
+def _data_dir_for_log():
+    return data_dir()
+
+
+def _prepare_worker(pipeline, events) -> None:
+    """Runs in a background thread. Deliberately takes no reference to the App:
+    Tk objects must be freed on the main thread, and a worker that holds the last
+    reference to the window would free them on the wrong thread (Tcl aborts)."""
+    try:
+        pipeline.prepare(lambda frac, msg: events.put(("status", msg)))
+        events.put(("ready",))
+    except Exception as exc:
+        import traceback
+
+        note = ""
+        try:
+            log = _data_dir_for_log() / "error.log"
+            log.parent.mkdir(parents=True, exist_ok=True)
+            log.write_text(traceback.format_exc(), encoding="utf-8")
+            note = f"  (full details: {log})"
+        except OSError:
+            pass
+        events.put(("error", f"Setup failed: {exc}{note}"))
+
+
+def _image_worker(pipeline, events, crop, box, meta, dialogue: bool) -> None:
+    try:
+        pairs = pipeline.translate_image(crop, dialogue)
+        events.put(("result", pairs, box, meta))
+    except Exception as exc:
+        events.put(("error", f"Translation failed: {exc}"))
+
+
+def _text_worker(pipeline, events, text: str, dialogue: bool) -> None:
+    try:
+        events.put(("result", pipeline.translate_text(text, dialogue)))
+    except Exception as exc:
+        events.put(("error", f"Translation failed: {exc}"))
+
+
+def _update_check_worker(events, repo: str) -> None:
+    try:
+        events.put(("update_checked", updater.check_latest(repo), None))
+    except updater.UpdateError as exc:
+        events.put(("update_checked", None, str(exc)))
+
+
+def _update_install_worker(events, info) -> None:
+    try:
+        updater.install(info, lambda m: events.put(("update_progress", m)))
+        events.put(("update_done", None))
+    except updater.UpdateError as exc:
+        events.put(("update_done", str(exc)))
+
+
 def _one_line(text: str, limit: int = 90) -> str:
     text = " ".join(text.split())
     return text if len(text) <= limit else text[: limit - 1] + "…"
@@ -281,14 +336,8 @@ class SettingsDialog(tk.Toplevel):
         self.set_online(True)
         self.update_msg.configure(text="Connecting to GitHub...")
 
-        def work() -> None:
-            try:
-                info = updater.check_latest(updater.default_repo())
-                self.app.events.put(("update_checked", info, None))
-            except updater.UpdateError as exc:
-                self.app.events.put(("update_checked", None, str(exc)))
-
-        threading.Thread(target=work, daemon=True).start()
+        threading.Thread(target=_update_check_worker,
+                         args=(self.app.events, updater.default_repo()), daemon=True).start()
 
     def on_checked(self, info: updater.ReleaseInfo | None, error: str | None) -> None:
         self.set_online(False)  # the lookup is finished; nothing else is connected
@@ -323,14 +372,8 @@ class SettingsDialog(tk.Toplevel):
         self.set_online(True)
         info = self._release
 
-        def work() -> None:
-            try:
-                updater.install(info, lambda m: self.app.events.put(("update_progress", m)))
-                self.app.events.put(("update_done", None))
-            except updater.UpdateError as exc:
-                self.app.events.put(("update_done", str(exc)))
-
-        threading.Thread(target=work, daemon=True).start()
+        threading.Thread(target=_update_install_worker,
+                         args=(self.app.events, info), daemon=True).start()
 
     def on_progress(self, msg: str) -> None:
         self.update_msg.configure(text=msg)
@@ -386,7 +429,8 @@ class App:
         if use_hotkey:
             self._start_hotkey()
         self.root.after(100, self._poll)
-        threading.Thread(target=self._prepare, daemon=True).start()
+        threading.Thread(target=_prepare_worker, args=(self.pipeline, self.events),
+                         daemon=True).start()
 
     # ---------- window position ----------
     def _apply_saved_geometry(self) -> None:
@@ -588,23 +632,6 @@ class App:
             pass
         self.root.after(100, self._poll)
 
-    def _prepare(self) -> None:
-        try:
-            self.pipeline.prepare(lambda frac, msg: self.events.put(("status", msg)))
-            self.events.put(("ready",))
-        except Exception as exc:
-            import traceback
-
-            note = ""
-            try:
-                log = data_dir() / "error.log"
-                log.parent.mkdir(parents=True, exist_ok=True)
-                log.write_text(traceback.format_exc(), encoding="utf-8")
-                note = f"  (full details: {log})"
-            except OSError:
-                pass
-            self.events.put(("error", f"Setup failed: {exc}{note}"))
-
     def _on_status(self, msg: str) -> None:
         self.set_status(msg)
 
@@ -688,9 +715,9 @@ class App:
             return
         self.set_status("Reading text...")
         meta = (shot.left, shot.top, shot.exact, shot.image.size)
-        threading.Thread(target=self._work_image,
-                         args=(shot.image.crop(box), box, meta, self.var_dialogue.get()),
-                         daemon=True).start()
+        threading.Thread(target=_image_worker,
+                         args=(self.pipeline, self.events, shot.image.crop(box), box, meta,
+                               self.var_dialogue.get()), daemon=True).start()
 
     def _log_error(self) -> None:
         """Save the current traceback where Settings > Open data folder finds it."""
@@ -712,15 +739,6 @@ class App:
             self.root.geometry(self._saved_geometry)
             # some window managers re-place the window after it maps; set it once more
             self.root.after(60, lambda g=self._saved_geometry: self.root.geometry(g))
-
-    def _work_image(self, crop: Image.Image, box, meta, dialogue: bool) -> None:
-        # Tk variables must only be touched on the main thread, so the flag is
-        # read by the caller and passed in.
-        try:
-            pairs = self.pipeline.translate_image(crop, dialogue)
-            self.events.put(("result", pairs, box, meta))
-        except Exception as exc:
-            self.events.put(("error", f"Translation failed: {exc}"))
 
     def _on_result(self, pairs: list[Pair], box=None, meta=None) -> None:
         self.busy = False
@@ -750,16 +768,10 @@ class App:
         text = self.input.get("1.0", "end").strip()
         if not text:
             return
-        dialogue = self.var_dialogue.get()
         self.set_status("Translating...")
-
-        def work() -> None:
-            try:
-                self.events.put(("result", self.pipeline.translate_text(text, dialogue)))
-            except Exception as exc:
-                self.events.put(("error", f"Translation failed: {exc}"))
-
-        threading.Thread(target=work, daemon=True).start()
+        threading.Thread(target=_text_worker,
+                         args=(self.pipeline, self.events, text, self.var_dialogue.get()),
+                         daemon=True).start()
 
     # ---------- popup bubble ----------
     def _open_popup(self, pairs: list[Pair], box, meta) -> None:
