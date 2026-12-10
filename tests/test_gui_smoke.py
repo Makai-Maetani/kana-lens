@@ -52,7 +52,7 @@ def app(monkeypatch, tmp_path):
 
     shot = Shot(Image.new("RGB", (800, 600), (30, 30, 60)), left=0, top=0, exact=True)
     monkeypatch.setattr(app_mod, "grab_screen", lambda: shot)
-    monkeypatch.setattr(app_mod, "select_region", lambda root, s: (10, 10, 300, 100))
+    monkeypatch.setattr(app_mod, "select_region", lambda root, s, timeout=60: (10, 10, 300, 100))
     a = app_mod.App(Settings(), pipeline=FakePipeline(tmp_path), use_hotkey=False,
                     library=Library(tmp_path / "lib.json"))
     pump(a, 0.4)
@@ -174,6 +174,107 @@ def test_selector_drag_whole_desktop(tmp_path):
     box = select_region(root, shot)
     root.destroy()
     assert box == (100, 100, 300, 200)
+
+
+def _root_and_shot(w=400, h=300):
+    import tkinter as tk
+    root = tk.Tk()
+    return root, Shot(Image.new("RGB", (w, h), "gray"), 0, 0, exact=True)
+
+
+def _toplevels(root):
+    import tkinter as tk
+    return [w for w in root.winfo_children() if isinstance(w, tk.Toplevel)]
+
+
+def test_overlay_closes_by_itself_after_timeout():
+    from kanalens.selector import select_region
+    root, shot = _root_and_shot()
+    t0 = time.time()
+    assert select_region(root, shot, timeout=2) is None      # nobody touched it
+    assert 1.5 < time.time() - t0 < 4
+    assert _toplevels(root) == []
+    root.destroy()
+
+
+def test_escape_key_closes_overlay():
+    from kanalens.selector import select_region
+    root, shot = _root_and_shot()
+
+    def press_esc():
+        top = _toplevels(root)[0]
+        top.event_generate("<Escape>")
+
+    root.after(300, press_esc)
+    t0 = time.time()
+    assert select_region(root, shot, timeout=30) is None
+    assert time.time() - t0 < 5
+    root.destroy()
+
+
+def test_click_without_drag_and_cancel_button_close_overlay():
+    from kanalens.selector import select_region
+    root, shot = _root_and_shot(800, 600)
+
+    def plain_click():
+        canvas = _toplevels(root)[0].winfo_children()[0]
+        canvas.event_generate("<ButtonPress-1>", x=300, y=300)
+        canvas.event_generate("<ButtonRelease-1>", x=300, y=300)
+
+    root.after(300, plain_click)
+    assert select_region(root, shot, timeout=30) is None
+    root.destroy()
+
+
+def test_crash_while_building_overlay_leaves_nothing_behind(monkeypatch):
+    from kanalens import selector
+    root, shot = _root_and_shot()
+    monkeypatch.setattr(selector.ImageTk, "PhotoImage",
+                        lambda *a, **k: (_ for _ in ()).throw(RuntimeError("boom")))
+    with pytest.raises(RuntimeError):
+        selector.select_region(root, shot, timeout=30)
+    assert _toplevels(root) == []            # no black window left on screen
+    assert not selector.is_active()
+    root.destroy()
+
+
+def test_capture_hotkey_again_cancels_open_overlay(monkeypatch, tmp_path):
+    from kanalens import app as app_mod, selector
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path))
+    monkeypatch.setenv("XDG_DATA_HOME", str(tmp_path))
+    shot = Shot(Image.new("RGB", (800, 600), (30, 30, 60)), 0, 0, True)
+    monkeypatch.setattr(app_mod, "grab_screen", lambda: shot)
+    a = app_mod.App(Settings(), pipeline=FakePipeline(tmp_path), use_hotkey=False,
+                    library=Library(tmp_path / "lib.json"))
+    pump(a, 0.4)
+    seen = {}
+
+    def second_press():                       # the overlay is open and blocking by now
+        seen["open"] = selector.is_active()
+        a.events.put(("cmd", "capture"))      # user presses the hotkey again
+
+    a.root.after(900, second_press)
+    a.events.put(("cmd", "capture"))
+    t0 = time.time()
+    pump(a, 2.5)    # returns only once the overlay is closed again
+    assert seen["open"] is True
+    assert time.time() - t0 < 10             # closed by the hotkey, not by the 60 s failsafe
+    assert not selector.is_active() and not a.busy
+    assert a.root.state() == "normal"         # app window is back
+    a.root.destroy()
+
+
+def test_selector_error_restores_window_and_status(app, monkeypatch):
+    from kanalens import app as app_mod
+
+    def boom(root, s, timeout=60):
+        raise RuntimeError("overlay exploded")
+
+    monkeypatch.setattr(app_mod, "select_region", boom)
+    capture(app)
+    assert not app.busy and app.root.state() == "normal"
+    assert "overlay exploded" in app.status.cget("text")
+    assert (app_mod.data_dir() / "error.log").is_file()
 
 
 def test_buttons_not_clipped_at_minimum_size(app):

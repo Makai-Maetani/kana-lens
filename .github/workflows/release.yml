@@ -102,8 +102,9 @@ jobs:
       - name: Self-test (Linux)
         if: runner.os == 'Linux'
         run: |
+          sudo apt-get update && sudo apt-get install -y xvfb
           mkdir out && tar -xzf dl/KanaLens-${{ matrix.name }}.tar.gz -C out
-          cd out/KanaLens && ./KanaLens --selftest
+          cd out/KanaLens && xvfb-run -a ./KanaLens --selftest
       - name: Self-test (Windows)
         if: runner.os == 'Windows'
         shell: pwsh

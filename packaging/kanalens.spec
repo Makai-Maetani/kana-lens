@@ -10,7 +10,8 @@ ROOT = Path(SPECPATH).parent
 datas, binaries, hiddenimports = collect_all("rapidocr")
 datas += [(str(ROOT / "src" / "kanalens" / "data"), "kanalens/data")]
 hiddenimports += ["pynput.keyboard._xorg", "pynput.keyboard._win32",
-                  "pynput.mouse._xorg", "pynput.mouse._win32", "PIL.ImageTk"]
+                  "pynput.mouse._xorg", "pynput.mouse._win32", "PIL.ImageTk",
+                  "PIL._tkinter_finder"]
 
 # Everything below is pulled in transitively by something but never used here.
 excludes = ["matplotlib", "scipy", "pandas", "torch", "tensorflow", "IPython",

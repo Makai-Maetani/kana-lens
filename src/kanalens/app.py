@@ -19,6 +19,7 @@ from .config import Settings, data_dir
 from .ipc import CommandServer
 from .library import Entry, Library
 from .pipeline import Pair, Pipeline
+from . import selector
 from .selector import select_region
 
 HOTKEY_PRESETS = ["Ctrl+Alt+J", "Ctrl+Alt+K", "Ctrl+Shift+J", "F8", "F9", "F10"]
@@ -182,13 +183,18 @@ class SettingsDialog(tk.Toplevel):
         self.seconds = tk.IntVar(value=s.popup_seconds)
         ttk.Spinbox(general, from_=2, to=120, textvariable=self.seconds, width=6
                     ).grid(row=1, column=1, sticky="w", padx=8)
+        ttk.Label(general, text="Capture overlay closes itself after (s)").grid(
+            row=2, column=0, sticky="w", padx=8, pady=4)
+        self.timeout = tk.IntVar(value=s.capture_timeout)
+        ttk.Spinbox(general, from_=10, to=300, textvariable=self.timeout, width=6
+                    ).grid(row=2, column=1, sticky="w", padx=8)
         self.on_top = tk.BooleanVar(value=s.always_on_top)
         ttk.Checkbutton(general, text="Keep this window on top",
-                        variable=self.on_top).grid(row=2, column=0, columnspan=2, sticky="w", padx=8)
+                        variable=self.on_top).grid(row=3, column=0, columnspan=2, sticky="w", padx=8)
         self.minimize = tk.BooleanVar(value=s.minimize_after_capture)
         ttk.Checkbutton(general, text="After a capture, keep this window minimized "
                         "(show only the bubble)", variable=self.minimize
-                        ).grid(row=3, column=0, columnspan=2, sticky="w", padx=8, pady=(0, 6))
+                        ).grid(row=4, column=0, columnspan=2, sticky="w", padx=8, pady=(0, 6))
 
         hist = ttk.LabelFrame(self, text="History")
         hist.pack(fill="x", **pad)
@@ -255,6 +261,7 @@ class SettingsDialog(tk.Toplevel):
             return
         try:
             seconds, limit = int(self.seconds.get()), int(self.limit.get())
+            timeout = int(self.timeout.get())
         except (tk.TclError, ValueError):
             messagebox.showerror("Settings", "Seconds and history size must be numbers.", parent=self)
             return
@@ -264,6 +271,7 @@ class SettingsDialog(tk.Toplevel):
         s.hotkey, s.popup_seconds = hk, max(2, seconds)
         s.always_on_top, s.minimize_after_capture = self.on_top.get(), self.minimize.get()
         s.save_history, s.history_limit = self.save_hist.get(), max(10, limit)
+        s.capture_timeout = min(300, max(10, timeout))
         a.apply_settings(hotkey_changed)
         self.destroy()
 
@@ -622,6 +630,9 @@ class App:
             self.pending = cmd
             self.set_status("Still loading models - will run as soon as they are ready.")
         elif cmd == "capture":
+            if selector.cancel_active():   # pressing the hotkey again closes the overlay
+                self.set_status("Capture cancelled.")
+                return
             self.start_capture()
         elif cmd == "clipboard":
             self._translate_clipboard()
@@ -663,11 +674,13 @@ class App:
     def _capture_now(self) -> None:
         try:
             shot = grab_screen()
-        except CaptureError as exc:
+            box = select_region(self.root, shot, self.settings.capture_timeout)
+        except Exception as exc:   # CaptureError or anything unexpected
             self._restore()
-            self._on_error(str(exc))
+            self.busy = False
+            self._log_error()
+            self.set_status(f"Capture failed: {exc}")
             return
-        box = select_region(self.root, shot)
         self._restore()
         if box is None:
             self.busy = False
@@ -678,6 +691,17 @@ class App:
         threading.Thread(target=self._work_image,
                          args=(shot.image.crop(box), box, meta, self.var_dialogue.get()),
                          daemon=True).start()
+
+    def _log_error(self) -> None:
+        """Save the current traceback where Settings > Open data folder finds it."""
+        import traceback
+
+        try:
+            log = data_dir() / "error.log"
+            log.parent.mkdir(parents=True, exist_ok=True)
+            log.write_text(traceback.format_exc(), encoding="utf-8")
+        except OSError:
+            pass
 
     def _restore(self) -> None:
         if self._prior_state == "iconic" or self.settings.minimize_after_capture:
@@ -767,11 +791,12 @@ class App:
         pop.geometry(f"+{x}+{y}")
         pop.bind("<Button-1>", lambda _e: self._close_popup())
         self.popup = pop
-        pop.after(self.settings.popup_seconds * 1000, self._close_popup)
+        self._popup_after = pop.after(self.settings.popup_seconds * 1000, self._close_popup)
 
     def _close_popup(self) -> None:
         if self.popup is not None:
             try:
+                self.popup.after_cancel(getattr(self, "_popup_after", ""))
                 self.popup.destroy()
             except tk.TclError:
                 pass

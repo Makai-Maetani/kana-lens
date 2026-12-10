@@ -53,6 +53,32 @@ def run(translate_sample: bool = True) -> int:
 
     step("OCR engine runs", ocr)
 
+    def overlay():
+        import tkinter as tk
+
+        from PIL import Image
+
+        from .capture import Shot
+        from .selector import cancel_active, select_region
+
+        try:
+            root = tk.Tk()
+        except tk.TclError as exc:
+            return f"skipped (no display: {exc})"
+        try:
+            root.after(400, cancel_active)           # what Esc / the hotkey does
+            box = select_region(root, Shot(Image.new("RGB", (320, 200), "gray"), 0, 0, True),
+                                timeout=10)
+            if box is not None:
+                raise RuntimeError("overlay returned a selection nobody made")
+            if [w for w in root.winfo_children() if isinstance(w, tk.Toplevel)]:
+                raise RuntimeError("overlay window was left open")
+            return "opens and closes"
+        finally:
+            root.destroy()
+
+    step("capture overlay opens and closes", overlay)
+
     if translate_sample:
         def translate():
             from .glossary import Glossary

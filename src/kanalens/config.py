@@ -37,6 +37,7 @@ class Settings:
     always_on_top: bool = True
     ipc_port: int = 47653
     minimize_after_capture: bool = False  # keep the window in the taskbar instead of re-showing it
+    capture_timeout: int = 60        # seconds before the capture overlay closes itself
     save_history: bool = True
     history_limit: int = 200
     window_geometry: str = ""        # remembered position, e.g. 560x520+1920+80
