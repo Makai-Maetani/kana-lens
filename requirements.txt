@@ -7,3 +7,4 @@ rapidocr>=3.0
 ctranslate2>=4.0
 sentencepiece>=0.2
 pynput>=1.7
+pefile>=2023.2.7; sys_platform == "win32"

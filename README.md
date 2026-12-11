@@ -1,6 +1,6 @@
 # Kana Lens
 
-**A tiny, fully offline screen translator for Japanese games — Windows & Linux.**
+**A tiny, fully offline translator for Japanese games. Linux: full screen-capture app. Windows: a minimal paste-and-translate edition.**
 
 Press a hotkey, drag a box over a Japanese menu, and read it in English a moment later. No cloud, no account, no screenshots leaving your machine.
 
@@ -28,7 +28,7 @@ Cloud translators want your screen. Existing game translators are often heavy (E
 - **Gaming glossary**: 190+ menu/graphics/audio/controls terms (e.g. アンビエントオクルージョン → *Ambient Occlusion*, フレーム生成 → *Frame Generation*) are matched exactly, because general MT is weak on one-word labels. Add your own in `glossary.user.json`.
 - **Dialogue mode**: joins wrapped lines into one sentence before translating
 - **Clipboard / paste** translation for text you can already copy
-- Windows and Linux (X11 and Wayland), single-instance, remote-triggerable (`kana-lens --capture`)
+- Linux (X11 and Wayland), single-instance, remote-triggerable (`kana-lens --capture`)
 
 ## How it works
 
@@ -57,22 +57,35 @@ Kana Lens never touches the network on its own: no telemetry, no automatic updat
 
 Updates are small (a few MB, not the full download): our code lives in the launcher executable, so the updater replaces only that. If a release changes the bundled libraries, it has no small update file and the app points you to the full download instead.
 
+## Two editions
+
+| | Linux (full) | Windows (Lite) |
+|---|---|---|
+| Paste / clipboard translation | yes | yes |
+| Screen-region capture + OCR + hotkey | yes | no |
+| History, pinned translations, corrections | yes | no |
+| In-app updates (opt-in) | yes | no |
+| Network code | only the opt-in update check | none at all |
+| Tokenizer | native SentencePiece | pure Python, no compiled DLLs |
+
+Lite is intentionally minimal. It has no screen capture, OCR, hotkeys or updater, so there is very little that can fail on a PC I can't test on. It is a small Tkinter window, the glossary, and the same offline translation model. Both editions share the same translation code.
+
 ## Install
 
 ### Download (recommended)
 
 Grab the build for your OS from the [Releases](../../releases) page:
 
-- **Windows:** `KanaLens-windows-x64.zip` → unzip → run `KanaLens.exe`
-- **Linux:** `KanaLens-linux-x86_64.tar.gz` → `tar xzf …` → run `./KanaLens/KanaLens`
+- **Windows — Kana Lens Lite:** `KanaLensLite-windows-x64.zip` → unzip → run `KanaLensLite.exe`
+- **Linux — full app:** `KanaLens-linux-x86_64.tar.gz` → `tar xzf …` → run `./KanaLens/KanaLens`
 
 Everything is bundled, including the translation model: no Python, no installs, works offline from the first launch.
 
 ### Build a standalone folder yourself
 
 ```bash
-./scripts/build_local.sh                                   # Linux
-powershell -ExecutionPolicy Bypass -File scripts\build_local.ps1   # Windows
+./scripts/build_local.sh                                                   # Linux (full)
+powershell -ExecutionPolicy Bypass -File scripts\build_windows_dev.ps1      # Windows (Lite)
 ```
 
 ### From source
@@ -90,7 +103,9 @@ kana-lens
 1. Start Kana Lens and wait for **Ready**.
 2. Press **Ctrl+Alt+J** (or click *Capture region*).
 3. Drag over the text. Release. The translation appears beside your selection.
-4. Click the bubble (or wait) to dismiss it. **Esc** / right-click cancels a selection.
+4. Click the bubble (or wait) to dismiss it.
+
+The capture overlay can never trap you: **Esc**, right-click, a plain click, the on-screen **Cancel** button, or pressing the hotkey again all close it, and it closes by itself after 60 seconds (adjustable in Settings).
 
 Tips: use **borderless/windowed** mode in the game (exclusive fullscreen can capture black). Select one menu or dialogue box at a time for best accuracy.
 
@@ -116,6 +131,13 @@ Honest numbers from a clean Linux build (PyInstaller, one-folder):
 
 Most of the weight is OpenCV, ONNX Runtime and CTranslate2's native libraries — not Python code. Running from source in a venv is smaller on disk than the bundled app.
 
+## Troubleshooting
+
+- **Windows Lite shows "Setup failed":** the full error is saved to `error.log` (`%LOCALAPPDATA%\kana-lens`). Lite ships the Visual C++ runtime it needs and has no compiled tokenizer, so this should not happen; if it does, run `KanaLensLite.exe --selftest` and read `selftest.log`.
+- **Anything else:** the full error is saved to `error.log` in the data folder (Settings → *Open data folder*). Run `KanaLens --selftest` to check that every component works on your machine.
+
+- **Windows SmartScreen says "unknown publisher":** the app isn't code-signed yet, so Windows warns on first launch. Choose *More info → Run anyway*. On start the app also clears the "downloaded from the internet" mark from its own folder, so you never have to unblock files by hand.
+
 ## Configuration
 
 `~/.config/kana-lens/settings.json` (Linux) or `%APPDATA%\kana-lens\settings.json` (Windows):
@@ -139,6 +161,7 @@ Custom glossary: `glossary.user.json` in the same folder, e.g. `{"mine": {"魔�
 ```bash
 pip install -e ".[dev]"
 pytest                      # on Linux: xvfb-run -a pytest  (runs the GUI tests too)
+python scripts/check_tokenizer_parity.py   # pure-Python tokenizer vs real SentencePiece, on your model
 ```
 
 ```
@@ -149,7 +172,9 @@ src/kanalens/
   capture.py    screenshot backends (mss / Wayland tools)
   selector.py   freeze-frame drag-to-select overlay
   ocr.py        RapidOCR wrapper, reading-order sort, dialogue joining
-  translate.py  glossary → CTranslate2 pipeline
+  translate.py  glossary → CTranslate2 pipeline (native SentencePiece, or spm_lite if it will not load)
+  spm_lite.py   pure-Python SentencePiece tokenizer (unigram + BPE), parity-tested
+  lite.py       the Windows Lite edition: one small window, paste-and-translate
   models.py     model download, checksum, safe unzip
   ipc.py        single-instance + remote trigger
   glossary.py   normalisation and label+number matching
@@ -159,7 +184,7 @@ tools/convert_model.py   build the int8 model (build-time only)
 ### Releasing (maintainers)
 
 1. The release workflow creates the `models-v1` release automatically if it is missing. To make it yourself instead: Actions → **Publish translation model** → Run, or upload `opus-mt-ja-en-int8.zip` (+ its `.sha256`) from `python tools/convert_model.py` to a release tagged `models-v1`. Mark it **pre-release** so it is never shown as the latest app version.
-2. Bump `__version__` in `src/kanalens/__init__.py`, then `git tag v1.0.0 && git push --tags` → **Build & release** attaches the full Windows/Linux downloads *and* the small `*-update.zip` files the in-app updater uses.
+2. Bump `__version__` in `src/kanalens/__init__.py`, then `git tag vX.Y.Z && git push --tags` → **Build & release** builds, verifies and publishes the Linux full app (plus the small `*-update.zip` its updater uses) and Windows Lite. It refuses to publish if any self-test or the tokenizer parity check fails.
 
 ## Limitations & roadmap
 
@@ -167,7 +192,7 @@ tools/convert_model.py   build the int8 model (build-time only)
 - Corrections match the exact text; they don't rewrite a word inside a longer sentence.
 - Neural MT on short fragments can be wrong; the glossary covers common labels and you can extend it.
 - Primary monitor only.
-- Planned: vertical text, per-game glossaries, optional overlay mode, smaller OCR-only build. Multi Monitor UI overhaul
+- Planned: vertical text, per-game glossaries, optional overlay mode, smaller OCR-only build.
 
 ## Credits
 

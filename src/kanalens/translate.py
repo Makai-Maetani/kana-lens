@@ -19,20 +19,39 @@ class Translator:
         self._ct = None
         self._src = None
         self._tgt = None
+        self.tokenizer = ""      # "native" or "pure", for the self-test and status
 
     def load(self) -> None:
         if self._ct is not None:
             return
         import ctranslate2
-        import sentencepiece as spm
 
         threads = max(1, (os.cpu_count() or 4) // 2)
         self._ct = ctranslate2.Translator(
             str(self.model_dir), device="cpu", compute_type="int8",
             inter_threads=1, intra_threads=threads,
         )
-        self._src = spm.SentencePieceProcessor(model_file=str(self.model_dir / "source.spm"))
-        self._tgt = spm.SentencePieceProcessor(model_file=str(self.model_dir / "target.spm"))
+        self._src, self._tgt = self._load_tokenizers()
+
+    def _load_tokenizers(self):
+        """Use the native SentencePiece when it loads; otherwise the pure-Python one.
+
+        The native package is a compiled extension that fails to load on some Windows
+        PCs. Setting KANALENS_PURE_SPM=1 forces the pure-Python tokenizer.
+        """
+        src, tgt = str(self.model_dir / "source.spm"), str(self.model_dir / "target.spm")
+        if not os.environ.get("KANALENS_PURE_SPM"):
+            try:
+                import sentencepiece as spm
+
+                self.tokenizer = "native"
+                return spm.SentencePieceProcessor(model_file=src), spm.SentencePieceProcessor(model_file=tgt)
+            except ImportError:       # includes "DLL load failed while importing _sentencepiece"
+                pass
+        from .spm_lite import PureSentencePiece
+
+        self.tokenizer = "pure"
+        return PureSentencePiece(src), PureSentencePiece(tgt)
 
     def translate(self, texts: list[str]) -> list[str]:
         """Translate each string independently; order is preserved."""

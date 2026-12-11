@@ -34,7 +34,7 @@ class Settings:
     show_popup: bool = True          # result bubble next to the selection
     popup_seconds: int = 12
     min_score: float = 0.4           # drop OCR lines below this confidence
-    always_on_top: bool = True
+    keep_on_top: bool = False        # off by default: behave like a normal window
     ipc_port: int = 47653
     minimize_after_capture: bool = False  # keep the window in the taskbar instead of re-showing it
     capture_timeout: int = 60        # seconds before the capture overlay closes itself

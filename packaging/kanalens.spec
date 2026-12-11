@@ -2,12 +2,14 @@
 import sys
 from pathlib import Path
 
-from PyInstaller.utils.hooks import collect_all
+from PyInstaller.utils.hooks import collect_all, collect_dynamic_libs
 
 ROOT = Path(SPECPATH).parent
 
 # RapidOCR carries its config + the bundled ONNX models as package data.
 datas, binaries, hiddenimports = collect_all("rapidocr")
+for pkg in ("sentencepiece", "ctranslate2"):   # their native DLLs, incl. delvewheel *.libs
+    binaries += collect_dynamic_libs(pkg)
 datas += [(str(ROOT / "src" / "kanalens" / "data"), "kanalens/data")]
 hiddenimports += ["pynput.keyboard._xorg", "pynput.keyboard._win32",
                   "pynput.mouse._xorg", "pynput.mouse._win32", "PIL.ImageTk",

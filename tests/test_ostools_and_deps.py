@@ -57,13 +57,8 @@ def test_open_folder_creates_missing_folder(monkeypatch, tmp_path):
 
 # ---- Windows dependency checker (pure logic) ----
 def _checker():
-    import importlib.util
-    spec = importlib.util.spec_from_file_location(
-        "check_windows_deps", os.path.join(os.path.dirname(__file__), "..", "scripts",
-                                           "check_windows_deps.py"))
-    mod = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(mod)
-    return mod
+    from kanalens import dllcheck
+    return dllcheck
 
 
 def test_checker_requires_vc_runtime_to_be_shipped_even_if_system_has_it():

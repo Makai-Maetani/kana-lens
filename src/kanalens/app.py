@@ -40,8 +40,8 @@ def _prepare_worker(pipeline, events) -> None:
         import traceback
 
         note = ""
+        log = _data_dir_for_log() / "error.log"
         try:
-            log = _data_dir_for_log() / "error.log"
             log.parent.mkdir(parents=True, exist_ok=True)
             log.write_text(traceback.format_exc(), encoding="utf-8")
             note = f"  (full details: {log})"
@@ -49,8 +49,15 @@ def _prepare_worker(pipeline, events) -> None:
             pass
         hint = ""
         if sys.platform == "win32" and "DLL" in str(exc):
-            hint = ("  Install the Microsoft Visual C++ Redistributable (x64): "
-                    "https://aka.ms/vs/17/release/vc_redist.x64.exe")
+            try:
+                from .diagnose import run as diagnose
+
+                report = diagnose()
+                with open(log, "a", encoding="utf-8") as f:
+                    f.write("\n\n" + report)
+            except Exception:
+                pass
+            hint = "  Open Settings > Run diagnostics and send the report."
         events.put(("error", f"Setup failed: {exc}{note}{hint}"))
 
 
@@ -246,8 +253,8 @@ class SettingsDialog(tk.Toplevel):
         self.timeout = tk.IntVar(value=s.capture_timeout)
         ttk.Spinbox(general, from_=10, to=300, textvariable=self.timeout, width=6
                     ).grid(row=2, column=1, sticky="w", padx=8)
-        self.on_top = tk.BooleanVar(value=s.always_on_top)
-        ttk.Checkbutton(general, text="Keep this window on top",
+        self.on_top = tk.BooleanVar(value=s.keep_on_top)
+        ttk.Checkbutton(general, text="Keep this window above other windows",
                         variable=self.on_top).grid(row=3, column=0, columnspan=2, sticky="w", padx=8)
         self.minimize = tk.BooleanVar(value=s.minimize_after_capture)
         ttk.Checkbutton(general, text="After a capture, keep this window minimized "
@@ -287,6 +294,7 @@ class SettingsDialog(tk.Toplevel):
         row = ttk.Frame(self)
         row.pack(fill="x", padx=10, pady=(4, 10))
         ttk.Button(row, text="Open data folder", command=self._open_folder).pack(side="left")
+        ttk.Button(row, text="Run diagnostics", command=self._diagnose).pack(side="left", padx=6)
         ttk.Button(row, text="Save", command=self.save).pack(side="right")
         ttk.Button(row, text="Cancel", command=self.destroy).pack(side="right", padx=6)
         self.bind("<Escape>", lambda _e: self.destroy())
@@ -312,6 +320,21 @@ class SettingsDialog(tk.Toplevel):
             f"Couldn't open it automatically ({detail}).\n\nThe folder is:\n{folder}\n\n"
             "The path was copied to your clipboard.", parent=self)
 
+    def _diagnose(self) -> None:
+        from .diagnose import run
+
+        report = run()
+        win = tk.Toplevel(self)
+        win.title("Diagnostics")
+        text = tk.Text(win, width=100, height=24, wrap="word")
+        text.insert("1.0", report)
+        text.pack(fill="both", expand=True, padx=8, pady=8)
+        row = ttk.Frame(win)
+        row.pack(fill="x", padx=8, pady=(0, 8))
+        ttk.Button(row, text="Copy report", command=lambda: (
+            win.clipboard_clear(), win.clipboard_append(report))).pack(side="left")
+        ttk.Button(row, text="Close", command=win.destroy).pack(side="right")
+
     def save(self) -> None:
         hk = hotkeys.parse_display(self.hotkey.get())
         if hk is None:
@@ -329,7 +352,7 @@ class SettingsDialog(tk.Toplevel):
         s = a.settings
         hotkey_changed = hk != s.hotkey
         s.hotkey, s.popup_seconds = hk, max(2, seconds)
-        s.always_on_top, s.minimize_after_capture = self.on_top.get(), self.minimize.get()
+        s.keep_on_top, s.minimize_after_capture = self.on_top.get(), self.minimize.get()
         s.save_history, s.history_limit = self.save_hist.get(), max(10, limit)
         s.capture_timeout = min(300, max(10, timeout))
         a.apply_settings(hotkey_changed)
@@ -419,7 +442,7 @@ class App:
         self.root.title(f"Kana Lens {__version__}")
         self.root.geometry("600x560")
         self.root.minsize(540, 440)
-        self.root.attributes("-topmost", settings.always_on_top)
+        self.root.attributes("-topmost", settings.keep_on_top)
         self.root.protocol("WM_DELETE_WINDOW", self.quit)
         self.root.report_callback_exception = self._on_callback_error
         self._apply_saved_geometry()
@@ -613,7 +636,7 @@ class App:
 
     def apply_settings(self, hotkey_changed: bool) -> None:
         self._save_settings()
-        self.root.attributes("-topmost", self.settings.always_on_top)
+        self.root.attributes("-topmost", self.settings.keep_on_top)
         self.library.trim(self.settings.history_limit)
         self.history_tab.refresh()
         if hotkey_changed and self.use_hotkey:

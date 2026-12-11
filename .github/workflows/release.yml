@@ -1,6 +1,8 @@
 name: Build & release
-# Push a tag like v1.0.1 to build, VERIFY and publish the Windows + Linux downloads.
-# Nothing is published unless the verify jobs pass.
+# Push a tag like v1.0.7 to build, VERIFY and publish:
+#   * Linux   - the full app (screen capture, OCR, hotkey, history, updates)
+#   * Windows - Kana Lens Lite (paste-only translator, nothing that needs OCR or the network)
+# Nothing is published unless every verify job passes.
 on:
   push:
     tags: ["v*"]
@@ -41,104 +43,143 @@ jobs:
             --notes "OPUS-MT ja-en, CTranslate2 int8. Bundled into the app builds."
           gh release upload models-v1 model-out/opus-mt-ja-en-int8.zip model-out/opus-mt-ja-en-int8.zip.sha256 --clobber
 
-  build:
+  parity:
+    # The Lite edition tokenizes text with pure Python. Prove it matches the real
+    # SentencePiece library on the REAL model files before shipping.
     needs: model
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - os: ubuntu-22.04      # old glibc => runs on most distros
-            name: linux-x86_64
-          - os: windows-latest
-            name: windows-x64
-    runs-on: ${{ matrix.os }}
+    runs-on: ubuntu-22.04
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
         with: { python-version: "3.11" }
-      - name: Install
-        run: pip install -r requirements.txt pyinstaller
-      - name: Build
-        run: pyinstaller packaging/kanalens.spec --noconfirm
-      - name: Ship the Visual C++ runtime inside the app (Windows)
-        if: runner.os == 'Windows'
-        shell: pwsh
+      - name: Compare tokenizers on the real model
+        env:
+          GH_TOKEN: ${{ github.token }}
         run: |
-          # Users' PCs may not have the VC++ redistributable; app-local copies are permitted.
-          $dst = "dist/KanaLens/_internal"
-          foreach ($n in "msvcp140","msvcp140_1","msvcp140_2","vcruntime140","vcruntime140_1","vcomp140","concrt140") {
-            $src = Join-Path $env:SystemRoot "System32/$n.dll"
-            if (Test-Path $src) { Copy-Item $src $dst -Force; Write-Host "bundled $n.dll" }
-            elseif ($n -in "msvcp140","vcruntime140","vcruntime140_1") { throw "$n.dll not found on the build machine" }
-          }
-      - name: Check the Windows bundle only needs DLLs it ships
-        if: runner.os == 'Windows'
-        run: |
-          pip install pefile
-          python scripts/check_windows_deps.py dist/KanaLens
+          pip install sentencepiece
+          gh release download models-v1 --pattern opus-mt-ja-en-int8.zip --dir model-dl
+          mkdir model-real && python -m zipfile -e model-dl/opus-mt-ja-en-int8.zip model-real
+          python scripts/check_tokenizer_parity.py model-real
+
+  build-linux:
+    needs: model
+    runs-on: ubuntu-22.04      # old glibc => runs on most distros
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with: { python-version: "3.11" }
+      - run: pip install -r requirements.txt pyinstaller
+      - run: pyinstaller packaging/kanalens.spec --noconfirm
       - name: Make the small in-app update package
-        run: python scripts/make_update_zip.py dist/KanaLens ${{ matrix.name }}
+        run: python scripts/make_update_zip.py dist/KanaLens linux-x86_64
       - name: Bundle translation model
-        shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           gh release download models-v1 --pattern opus-mt-ja-en-int8.zip --dir model-dl
           mkdir -p dist/KanaLens/models/opus-mt-ja-en-int8
           python -m zipfile -e model-dl/opus-mt-ja-en-int8.zip dist/KanaLens/models/opus-mt-ja-en-int8
-      - name: Package (Linux)
-        if: runner.os == 'Linux'
-        run: tar -czf KanaLens-${{ matrix.name }}.tar.gz -C dist KanaLens
-      - name: Package (Windows)
-        if: runner.os == 'Windows'
-        run: Compress-Archive -Path dist/KanaLens -DestinationPath KanaLens-${{ matrix.name }}.zip
+      - run: tar -czf KanaLens-linux-x86_64.tar.gz -C dist KanaLens
       - uses: actions/upload-artifact@v4
         with:
-          name: KanaLens-${{ matrix.name }}
-          path: KanaLens-${{ matrix.name }}*
+          name: KanaLens-linux-x86_64
+          path: KanaLens-linux-x86_64*
 
-  verify:
-    # Unpack the finished download on a clean machine and run the app's self-test
-    # (imports every native library, runs OCR and translates a sentence).
-    needs: build
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - os: ubuntu-24.04      # newer than the build machine, like a user's desktop
-            name: linux-x86_64
-          - os: windows-latest
-            name: windows-x64
-    runs-on: ${{ matrix.os }}
+  build-windows-lite:
+    needs: model
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with: { python-version: "3.11" }
+      - run: pip install -r requirements-lite.txt pyinstaller pefile
+      - run: pyinstaller packaging/kanalens-lite.spec --noconfirm
+      - name: Ship the Visual C++ runtime inside the app
+        shell: pwsh
+        run: |
+          # Users' PCs may not have the VC++ redistributable; app-local copies are permitted.
+          $dst = "dist/KanaLensLite/_internal"
+          foreach ($n in "msvcp140","msvcp140_1","msvcp140_2","vcruntime140","vcruntime140_1","vcomp140","concrt140") {
+            $src = Join-Path $env:SystemRoot "System32/$n.dll"
+            if (Test-Path $src) { Copy-Item $src $dst -Force; Write-Host "bundled $n.dll" }
+            elseif ($n -in "msvcp140","vcruntime140","vcruntime140_1") { throw "$n.dll not found on the build machine" }
+          }
+      - name: Check the bundle only needs DLLs it ships
+        run: python scripts/check_windows_deps.py dist/KanaLensLite
+      - name: Bundle translation model
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release download models-v1 --pattern opus-mt-ja-en-int8.zip --dir model-dl
+          mkdir -p dist/KanaLensLite/models/opus-mt-ja-en-int8
+          python -m zipfile -e model-dl/opus-mt-ja-en-int8.zip dist/KanaLensLite/models/opus-mt-ja-en-int8
+      - run: Compress-Archive -Path dist/KanaLensLite -DestinationPath KanaLensLite-windows-x64.zip
+      - uses: actions/upload-artifact@v4
+        with:
+          name: KanaLensLite-windows-x64
+          path: KanaLensLite-windows-x64.zip
+
+  verify-linux:
+    # Unpack the finished download on a clean, NEWER machine and run the self-test.
+    needs: build-linux
+    runs-on: ubuntu-24.04
     steps:
       - uses: actions/download-artifact@v4
         with:
-          name: KanaLens-${{ matrix.name }}
+          name: KanaLens-linux-x86_64
           path: dl
-      - name: Self-test (Linux)
-        if: runner.os == 'Linux'
-        run: |
+      - run: |
           sudo apt-get update && sudo apt-get install -y xvfb
-          mkdir out && tar -xzf dl/KanaLens-${{ matrix.name }}.tar.gz -C out
+          mkdir out && tar -xzf dl/KanaLens-linux-x86_64.tar.gz -C out
           cd out/KanaLens && xvfb-run -a ./KanaLens --selftest
-      - name: Self-test (Windows)
-        if: runner.os == 'Windows'
+
+  verify-windows-lite:
+    needs: build-windows-lite
+    runs-on: windows-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: KanaLensLite-windows-x64
+          path: dl
+      - name: Self-test (translates a sentence with the bundled model)
         shell: pwsh
         run: |
-          Expand-Archive dl/KanaLens-${{ matrix.name }}.zip -DestinationPath out
-          $dir = (Resolve-Path out/KanaLens).Path
-          $p = Start-Process -FilePath "$dir/KanaLens.exe" -ArgumentList "--selftest" -WorkingDirectory $dir -Wait -PassThru
+          Expand-Archive dl/KanaLensLite-windows-x64.zip -DestinationPath out
+          $dir = (Resolve-Path out/KanaLensLite).Path
+          $p = Start-Process -FilePath "$dir/KanaLensLite.exe" -ArgumentList "--selftest" -WorkingDirectory $dir -Wait -PassThru
           Get-Content "$dir/selftest.log"
           if ($p.ExitCode -ne 0) { throw "Self-test failed" }
+      - name: Self-test from a folder with spaces and non-English characters
+        shell: pwsh
+        run: |
+          $dir = (Resolve-Path out/KanaLensLite).Path
+          $odd = Join-Path $env:RUNNER_TEMP ("K" + [char]0x00E4 + "se Test")
+          Copy-Item $dir $odd -Recurse
+          $p = Start-Process -FilePath "$odd/KanaLensLite.exe" -ArgumentList "--selftest" -WorkingDirectory $odd -Wait -PassThru
+          Get-Content "$odd/selftest.log"
+          if ($p.ExitCode -ne 0) { throw "Self-test failed in a path with special characters" }
+      - name: Self-test with "downloaded from the internet" marks on every file
+        shell: pwsh
+        run: |
+          $dir = (Resolve-Path out/KanaLensLite).Path
+          $marked = Join-Path $env:RUNNER_TEMP "marked"
+          Copy-Item $dir $marked -Recurse
+          Get-ChildItem $marked -Recurse -File | ForEach-Object {
+            Set-Content -Path $_.FullName -Stream Zone.Identifier -Value "[ZoneTransfer]`r`nZoneId=3"
+          }
+          $p = Start-Process -FilePath "$marked/KanaLensLite.exe" -ArgumentList "--selftest" -WorkingDirectory $marked -Wait -PassThru
+          Get-Content "$marked/selftest.log"
+          if ($p.ExitCode -ne 0) { throw "Self-test failed with download marks present" }
 
   publish:
-    needs: verify
+    needs: [verify-linux, verify-windows-lite, parity]
     if: startsWith(github.ref, 'refs/tags/')
     runs-on: ubuntu-22.04
     steps:
       - uses: actions/download-artifact@v4
         with:
-          pattern: KanaLens-*
+          pattern: KanaLens*
           merge-multiple: true
           path: files
       - uses: softprops/action-gh-release@v2
@@ -146,7 +187,7 @@ jobs:
           files: files/*
           body: |
             ## Download
-            - **Windows:** `KanaLens-windows-x64.zip` — unzip and run `KanaLens.exe`
-            - **Linux:** `KanaLens-linux-x86_64.tar.gz` — extract and run `./KanaLens/KanaLens`
+            - **Windows (Lite):** `KanaLensLite-windows-x64.zip` — unzip and run `KanaLensLite.exe`. A simple offline translator: paste Japanese text, get English. No screen capture.
+            - **Linux (full):** `KanaLens-linux-x86_64.tar.gz` — extract and run `./KanaLens/KanaLens`. Screen-region capture, OCR, hotkey, history, pinned translations.
 
-            Everything is included (works offline). The `*-update.zip` and `.sha256` files are used by the in-app updater — you don't need them.
+            Everything is included and works offline. The `*-update.zip` and `.sha256` files are only used by the Linux app's in-app updater — you don't need them.

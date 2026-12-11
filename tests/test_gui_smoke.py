@@ -333,3 +333,16 @@ def test_background_threads_do_not_keep_the_window_alive(monkeypatch, tmp_path):
         assert ref() is None, "a running worker thread is keeping the App alive"
     finally:
         release.set()
+
+
+def test_main_window_is_a_normal_window(app):
+    assert app.settings.keep_on_top is False          # does not float over other windows
+    calls = []
+    real = app.root.attributes
+    app.root.attributes = lambda *a: calls.append(a) or real(*a)   # xvfb has no window manager
+    app.open_settings()
+    d = app.settings_dialog
+    d.on_top.set(True)
+    d.save()
+    pump(app, 0.2)
+    assert ("-topmost", True) in calls                # still available as an option

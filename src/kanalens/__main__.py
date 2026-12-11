@@ -36,6 +36,8 @@ def _parser() -> argparse.ArgumentParser:
     p.add_argument("--no-hotkey", action="store_true", help="do not register the global hotkey")
     p.add_argument("--download-models", action="store_true",
                    help="download the translation model and exit")
+    p.add_argument("--diagnose", action="store_true",
+                   help="report why a library will not load (writes diagnose.txt), then exit")
     p.add_argument("--selftest", action="store_true",
                    help="check that the app's libraries and models work, then exit")
     p.add_argument("--translate", metavar="TEXT",
@@ -46,6 +48,27 @@ def _parser() -> argparse.ArgumentParser:
 def main(argv: list[str] | None = None) -> int:
     args = _parser().parse_args(argv)
     settings = Settings.load()
+
+    if sys.platform == "win32" and getattr(sys, "frozen", False):
+        try:   # before any heavy library is loaded
+            from pathlib import Path
+
+            from .unblock import clear_download_marks
+
+            clear_download_marks(Path(sys.executable).parent)
+        except Exception:
+            pass
+
+    if args.diagnose:
+        from pathlib import Path
+
+        from .diagnose import run
+
+        text = run()
+        Path("diagnose.txt").write_text(text, encoding="utf-8")
+        if sys.stdout is not None:
+            print(text)
+        return 0
 
     if args.selftest:
         from .selftest import run

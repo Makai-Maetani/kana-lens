@@ -1,0 +1,3 @@
+# Everything the Windows Lite edition needs at runtime.
+ctranslate2>=4.0
+numpy>=1.26
