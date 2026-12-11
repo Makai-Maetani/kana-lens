@@ -64,6 +64,7 @@ jobs:
   build-linux:
     needs: model
     runs-on: ubuntu-22.04      # old glibc => runs on most distros
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
@@ -88,6 +89,7 @@ jobs:
   build-windows-lite:
     needs: model
     runs-on: windows-latest
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
@@ -124,6 +126,7 @@ jobs:
     # Unpack the finished download on a clean, NEWER machine and run the self-test.
     needs: build-linux
     runs-on: ubuntu-24.04
+    timeout-minutes: 15
     steps:
       - uses: actions/download-artifact@v4
         with:
@@ -137,6 +140,7 @@ jobs:
   verify-windows-lite:
     needs: build-windows-lite
     runs-on: windows-latest
+    timeout-minutes: 20        # a hung app fails the job instead of waiting for a human to cancel
     steps:
       - uses: actions/download-artifact@v4
         with:
@@ -144,31 +148,42 @@ jobs:
           path: dl
       - name: Self-test (translates a sentence with the bundled model)
         shell: pwsh
+        timeout-minutes: 8
         run: |
           Expand-Archive dl/KanaLensLite-windows-x64.zip -DestinationPath out
           $dir = (Resolve-Path out/KanaLensLite).Path
-          $p = Start-Process -FilePath "$dir/KanaLensLite.exe" -ArgumentList "--selftest" -WorkingDirectory $dir -Wait -PassThru
+          $p = Start-Process -FilePath "$dir/KanaLensLite.exe" -ArgumentList "--selftest" -WorkingDirectory $dir -PassThru
+          $null = $p.Handle
+          if (-not $p.WaitForExit(180000)) { $p.Kill(); throw "Self-test timed out: the app hung" }
           Get-Content "$dir/selftest.log"
           if ($p.ExitCode -ne 0) { throw "Self-test failed" }
       - name: Self-test from a folder with spaces and non-English characters
         shell: pwsh
+        timeout-minutes: 8
         run: |
           $dir = (Resolve-Path out/KanaLensLite).Path
           $odd = Join-Path $env:RUNNER_TEMP ("K" + [char]0x00E4 + "se Test")
           Copy-Item $dir $odd -Recurse
-          $p = Start-Process -FilePath "$odd/KanaLensLite.exe" -ArgumentList "--selftest" -WorkingDirectory $odd -Wait -PassThru
+          $p = Start-Process -FilePath "$odd/KanaLensLite.exe" -ArgumentList "--selftest" -WorkingDirectory $odd -PassThru
+          $null = $p.Handle
+          if (-not $p.WaitForExit(180000)) { $p.Kill(); throw "Self-test timed out in a path with special characters" }
           Get-Content "$odd/selftest.log"
           if ($p.ExitCode -ne 0) { throw "Self-test failed in a path with special characters" }
-      - name: Self-test with "downloaded from the internet" marks on every file
+      - name: Self-test with "downloaded from the internet" marks on the DLLs
         shell: pwsh
+        timeout-minutes: 10
         run: |
           $dir = (Resolve-Path out/KanaLensLite).Path
           $marked = Join-Path $env:RUNNER_TEMP "marked"
           Copy-Item $dir $marked -Recurse
-          Get-ChildItem $marked -Recurse -File | ForEach-Object {
+          # Every file EXCEPT the .exe: a marked .exe makes Windows show a "Do you want to run
+          # this file?" dialog that nobody can click on a build server, which hangs the job.
+          Get-ChildItem $marked -Recurse -File | Where-Object { $_.Extension -ne ".exe" } | ForEach-Object {
             Set-Content -Path $_.FullName -Stream Zone.Identifier -Value "[ZoneTransfer]`r`nZoneId=3"
           }
-          $p = Start-Process -FilePath "$marked/KanaLensLite.exe" -ArgumentList "--selftest" -WorkingDirectory $marked -Wait -PassThru
+          $p = Start-Process -FilePath "$marked/KanaLensLite.exe" -ArgumentList "--selftest" -WorkingDirectory $marked -PassThru
+          $null = $p.Handle
+          if (-not $p.WaitForExit(180000)) { $p.Kill(); throw "Self-test timed out with download marks present" }
           Get-Content "$marked/selftest.log"
           if ($p.ExitCode -ne 0) { throw "Self-test failed with download marks present" }
 

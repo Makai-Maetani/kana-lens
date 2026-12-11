@@ -1,3 +1,3 @@
 """Kana Lens - a tiny offline screen translator for Japanese games."""
 
-__version__ = "1.0.7"
+__version__ = "1.0.8"

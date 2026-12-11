@@ -44,12 +44,15 @@ python scripts\check_windows_deps.py dist\KanaLensLite
 $dir = (Resolve-Path dist\KanaLensLite).Path
 if ($SimulateDownload) {
     Write-Host "== Stamping every file as 'downloaded from the internet'..."
-    Get-ChildItem $dir -Recurse -File | ForEach-Object {
+    # (not the .exe itself: a marked .exe pops up a "Do you want to run this file?" dialog)
+    Get-ChildItem $dir -Recurse -File | Where-Object { $_.Extension -ne ".exe" } | ForEach-Object {
         Set-Content -Path $_.FullName -Stream Zone.Identifier -Value "[ZoneTransfer]`r`nZoneId=3"
     }
 }
 
 Write-Host "== Self-test (translates real sentences)..."
-$p = Start-Process -FilePath "$dir\KanaLensLite.exe" -ArgumentList "--selftest" -WorkingDirectory $dir -Wait -PassThru
+$p = Start-Process -FilePath "$dir\KanaLensLite.exe" -ArgumentList "--selftest" -WorkingDirectory $dir -PassThru
+$null = $p.Handle
+if (-not $p.WaitForExit(180000)) { $p.Kill(); throw "Self-test timed out: the app hung" }
 Get-Content "$dir\selftest.log"
 if ($p.ExitCode -eq 0) { Write-Host "`nREADY: $dir\KanaLensLite.exe" } else { Write-Host "`nSELF-TEST FAILED - send me the text above." }
